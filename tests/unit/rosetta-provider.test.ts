@@ -354,6 +354,102 @@ describe("rosetta > RosettaProvider", () => {
 			const rendered = instance.locale("en").t("greeting", { name: "Alice" });
 			expect(rendered).toBe("Hello Alice");
 		});
+
+		async function booted(inDev: boolean) {
+			const app: RosettaAppContext = {
+				...buildApp({
+					defaultLocale: "en",
+					supportedLocales: ["en"],
+					rootDir: langDir,
+				}),
+				inDev,
+			};
+			const provider = new RosettaProvider(app);
+			provider.register();
+			await provider.boot();
+			const instance = await app.container.resolve<Rosetta>(Rosetta);
+			const greet = () => instance.locale("en").t("greeting", { name: "A" });
+			return { provider, greet };
+		}
+
+		const write = (greeting: string) =>
+			writeFileSync(join(langDir, "en.json"), JSON.stringify({ greeting }));
+
+		it("reloads the catalogs in place when one changes, in development", async () => {
+			const info = vi.spyOn(console, "info").mockImplementation(() => {});
+			const { provider, greet } = await booted(true);
+			try {
+				expect(greet()).toBe("Hello A");
+				write("Bonjour {name}");
+				await vi.waitFor(() => expect(greet()).toBe("Bonjour A"), {
+					timeout: 3000,
+				});
+				expect(info).toHaveBeenCalledWith("[rosetta] translations reloaded");
+			} finally {
+				await provider.shutdown();
+				info.mockRestore();
+			}
+		});
+
+		it("keeps the loaded catalogs when a reload fails, and says why", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const { provider, greet } = await booted(true);
+			try {
+				writeFileSync(join(langDir, "en.json"), "{ half written");
+				await vi.waitFor(
+					() =>
+						expect(warn).toHaveBeenCalledWith(
+							expect.stringContaining(
+								"[rosetta] translations not reloaded, the previous ones stay",
+							),
+						),
+					{ timeout: 3000 },
+				);
+				expect(greet()).toBe("Hello A");
+			} finally {
+				await provider.shutdown();
+				warn.mockRestore();
+			}
+		});
+
+		it("watches nothing outside development, nor after shutdown", async () => {
+			const settle = () => new Promise((done) => setTimeout(done, 300));
+			const production = await booted(false);
+			write("Bonjour {name}");
+			await settle();
+			expect(production.greet()).toBe("Hello A");
+			await production.provider.shutdown();
+
+			write("Hello {name}");
+			const development = await booted(true);
+			await development.provider.shutdown();
+			write("Salut {name}");
+			await settle();
+			expect(development.greet()).toBe("Hello A");
+		});
+
+		it("boots without watching when the directory is missing", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const app: RosettaAppContext = {
+				...buildApp({
+					defaultLocale: "en",
+					supportedLocales: ["en"],
+					rootDir: join(langDir, "absent"),
+				}),
+				inDev: true,
+			};
+			const provider = new RosettaProvider(app);
+			provider.register();
+			try {
+				await provider.boot();
+				expect(warn).toHaveBeenCalledWith(
+					expect.stringContaining("[rosetta] not watching"),
+				);
+			} finally {
+				await provider.shutdown();
+				warn.mockRestore();
+			}
+		});
 	});
 
 	it("applies the plugin directly to an engine that only publishes globals", async () => {

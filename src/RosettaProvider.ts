@@ -1,3 +1,4 @@
+import { type FSWatcher, watch } from "node:fs";
 import { E_ROSETTA_CONFIG_MISSING } from "./errors.js";
 import "./augmentations.js";
 import { FileSystemLoader } from "./loaders/FileSystemLoader.js";
@@ -35,7 +36,15 @@ export interface RosettaAppContext {
 	 * host without one simply never publishes the i18n globals.
 	 */
 	usingInker?: boolean;
+	/**
+	 * Whether the application runs in development (ream's `app.inDev`). Then
+	 * the catalogs of `rootDir` are reloaded when a file in it changes.
+	 */
+	inDev?: boolean;
 }
+
+/** Saves come in bursts (write, rename, touch): one reload per burst. */
+const RELOAD_DEBOUNCE_MS = 50;
 
 export interface RosettaProviderConfig extends RosettaOptions {
 	/**
@@ -100,6 +109,9 @@ export default class RosettaProvider {
 	#unsubscribeMissing?: () => void;
 	#validator?: RequestValidatorLike;
 	#previousMessagesProvider?: RequestValidatorLike["messagesProvider"];
+	#rootDir?: string;
+	#watcher?: FSWatcher;
+	#reloadTimer?: ReturnType<typeof setTimeout>;
 
 	constructor(protected app: RosettaAppContext) {}
 
@@ -118,6 +130,7 @@ export default class RosettaProvider {
 				: configured;
 			const options: RosettaOptions = { ...config };
 			if (config?.rootDir) {
+				this.#rootDir = config.rootDir;
 				const fsLoader = new FileSystemLoader({ rootDir: config.rootDir });
 				options.loaders = [...(options.loaders ?? []), fsLoader];
 			}
@@ -176,6 +189,7 @@ export default class RosettaProvider {
 			if (repl) registerReplBindings(repl, rosetta);
 			setI18n(rosetta);
 			this.#rosetta = rosetta;
+			this.#watchCatalogs(rosetta);
 			this.#booted = true;
 		} catch (error) {
 			this.#releaseOwnedHooks();
@@ -192,7 +206,55 @@ export default class RosettaProvider {
 		this.#booted = false;
 	}
 
+	/**
+	 * In development, reload the catalogs of `rootDir` when one changes, in
+	 * place: the next `t()` reads the new text, and the server keeps running.
+	 *
+	 * NAMED DEVIATION — upstream loads translations once, at boot, and its
+	 * starter declares them `reloadServer: false`: an edited catalog changes
+	 * nothing until the server is restarted by hand. A catalog is data, not
+	 * code, so reloading it is safe where swapping a module is not; and a
+	 * reload that fails (a file saved half-written, a key refused) keeps the
+	 * catalogs that were loaded and says why.
+	 */
+	#watchCatalogs(rosetta: Rosetta): void {
+		const rootDir = this.#rootDir;
+		if (this.app.inDev !== true || rootDir === undefined) return;
+		try {
+			this.#watcher = watch(rootDir, { recursive: true }, () => {
+				clearTimeout(this.#reloadTimer);
+				this.#reloadTimer = setTimeout(() => {
+					rosetta.reloadTranslations().then(
+						() => console.info("[rosetta] translations reloaded"),
+						(error: unknown) =>
+							console.warn(
+								`[rosetta] translations not reloaded, the previous ones stay: ${error instanceof Error ? error.message : String(error)}`,
+							),
+					);
+				}, RELOAD_DEBOUNCE_MS);
+			});
+		} catch (error) {
+			// A directory that does not exist yet has nothing to watch: the
+			// catalogs load as they always did, and a restart picks it up.
+			console.warn(
+				`[rosetta] not watching ${rootDir} for changes: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			return;
+		}
+		// Never what keeps a process alive, and a watcher error is not a crash.
+		this.#watcher.unref();
+		this.#watcher.on("error", () => this.#stopWatching());
+	}
+
+	#stopWatching(): void {
+		clearTimeout(this.#reloadTimer);
+		this.#reloadTimer = undefined;
+		this.#watcher?.close();
+		this.#watcher = undefined;
+	}
+
 	#releaseOwnedHooks(): void {
+		this.#stopWatching();
 		this.#unsubscribeMissing?.();
 		this.#unsubscribeMissing = undefined;
 		if (this.#validator) {

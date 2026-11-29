@@ -206,6 +206,12 @@ was before the reload.
 await i18nManager.reloadTranslations()
 ```
 
+In development (`NODE_ENV=development`), the provider does it for you: when a
+file under the config's `rootDir` changes, the catalogs are reloaded in place,
+and the next `t()` returns the new text without a server restart. A file saved
+half-written keeps the catalogs that were loaded, and the terminal says why.
+Nothing is watched in any other environment.
+
 ## YAML Scope
 
 The dependency-free YAML reader supports the catalog forms used by the package:
