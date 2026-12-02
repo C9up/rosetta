@@ -35,16 +35,46 @@ export function clearI18n(value?: Rosetta): void {
 // The target is never read through — every trap forwards to `instance`.
 const target: Rosetta = Object.create(null);
 
+/** What the accessor reads as while nothing is bound. */
+const UNBOOTED = "[rosetta i18n: not booted]";
+
+/**
+ * The conversions a log line, a template string or a serializer runs on any
+ * value it is handed. They come from `Object.prototype`, not from Rosetta, so
+ * before boot they answer for the accessor itself instead of reporting: a
+ * `logger.info({ i18n })` or a `${i18n}` must not crash the code that logs.
+ * Once an instance is bound, they are the instance's own.
+ */
+function unbootedConversion(
+	prop: string,
+	receiver: unknown,
+): (() => unknown) | undefined {
+	switch (prop) {
+		case "toString":
+		case "toJSON":
+		case "inspect":
+			return () => UNBOOTED;
+		case "valueOf":
+			// `Object.prototype.valueOf` answers the object itself.
+			return () => receiver;
+		default:
+			return undefined;
+	}
+}
+
 const i18n: Rosetta = new Proxy(target, {
-	get(_target, prop) {
+	get(_target, prop, receiver) {
 		// A module loader inspects what it imports before anyone uses it: it
 		// reads `then` to decide whether the value is thenable, and various
 		// symbols for interop and formatting. They are not members of Rosetta, so
 		// answer undefined and let a genuine access be the one that reports.
+		// Same guard list as ream's `createServiceProxy`.
 		if (typeof prop === "symbol" || prop === "then") {
 			return undefined;
 		}
 		if (!instance) {
+			const conversion = unbootedConversion(prop, receiver);
+			if (conversion !== undefined) return conversion;
 			throw new E_ROSETTA_NOT_BOOTED();
 		}
 		const value = Reflect.get(instance, prop, instance);

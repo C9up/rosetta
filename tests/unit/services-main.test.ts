@@ -25,20 +25,38 @@ describe("rosetta > services/main singleton", () => {
 		expect(() => inspect(i18n)).not.toThrow();
 		expect(Reflect.get(i18n, Symbol.toPrimitive)).toBeUndefined();
 		expect(Reflect.get(i18n, Symbol.iterator)).toBeUndefined();
-		// Converting it to a string reads `toString`, a real member: that use
-		// reports like any other.
-		expect(() => String(i18n)).toThrow(
-			expect.objectContaining({
-				code: "E_ROSETTA_NOT_BOOTED",
-				message: expect.stringMatching(/accessed before/),
-			}),
-		);
 		// A real member read too early still reports.
 		expect(() => i18n.defaultLocale).toThrow(
 			expect.objectContaining({
 				code: "E_ROSETTA_NOT_BOOTED",
 				message: expect.stringMatching(/accessed before/),
 			}),
+		);
+	});
+
+	it("converts to a string, a primitive and JSON pre-boot without throwing", () => {
+		expect(getI18n()).toBeUndefined();
+		const unbooted = "[rosetta i18n: not booted]";
+		// String() and a template literal read `toString`.
+		expect(String(i18n)).toBe(unbooted);
+		expect(`${i18n}`).toBe(unbooted);
+		// A default-hint conversion reads `valueOf` first, which answers the
+		// object itself as `Object.prototype.valueOf` does, then `toString`.
+		expect(i18n.valueOf()).toBe(i18n);
+		expect(i18n.toString()).toBe(unbooted);
+		// A serializer (a JSON logger) reads `toJSON`.
+		expect(JSON.stringify({ i18n })).toBe(JSON.stringify({ i18n: unbooted }));
+		expect(inspect(i18n)).toBeTypeOf("string");
+		const legacyInspect: unknown = Reflect.get(i18n, "inspect");
+		expect(typeof legacyInspect === "function" && legacyInspect()).toBe(
+			unbooted,
+		);
+		// The conversions do not open the door to real members.
+		expect(() => i18n.locale("en")).toThrow(
+			expect.objectContaining({ code: "E_ROSETTA_NOT_BOOTED" }),
+		);
+		expect(() => i18n.resolveLocale({})).toThrow(
+			expect.objectContaining({ code: "E_ROSETTA_NOT_BOOTED" }),
 		);
 	});
 
@@ -70,5 +88,14 @@ describe("rosetta > services/main singleton", () => {
 		const { locale } = i18n;
 		const t = locale("en").t("greeting");
 		expect(t).toBe("Hello");
+	});
+
+	it("once bound, string conversion is the instance's own", () => {
+		const rosetta = new Rosetta({ defaultLocale: "en" });
+		setI18n(rosetta);
+
+		expect(String(i18n)).toBe(String(rosetta));
+		expect(String(i18n)).not.toMatch(/not booted/);
+		expect(i18n.valueOf()).toBe(rosetta);
 	});
 });
