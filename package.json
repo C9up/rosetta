@@ -1,6 +1,6 @@
 {
   "name": "@c9up/rosetta",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "Rosetta — dedicated i18n module for the Ream ecosystem",
   "license": "MIT",
   "type": "module",
