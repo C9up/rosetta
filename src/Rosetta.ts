@@ -551,7 +551,10 @@ export class Rosetta {
 	#formatter?: TranslationsFormatterContract;
 	#formatterFactory?: FormatterFactory;
 	#hasCachedTranslations = false;
-	#translationsLoadPromise?: Promise<void>;
+	/** The load pass running now, if any. */
+	#loadPass?: Promise<void>;
+	/** The pass queued to run after it, shared by the requests made meanwhile. */
+	#queuedLoadPass?: Promise<void>;
 	#numberFormatDataCache: Map<string, NumberFormatData> = new Map();
 	#missingTranslationHandlers: MissingTranslationHandler[] = [];
 	#fallback?: (identifier: string, locale: string) => string;
@@ -1098,23 +1101,40 @@ export class Rosetta {
 
 	async loadTranslations(): Promise<void> {
 		if (this.#hasCachedTranslations) return;
-		await this.#reloadTranslations();
+		// Loading once only needs a pass that has not finished yet: join it
+		// rather than race it, so an older read never lands last.
+		await (this.#queuedLoadPass ?? this.#loadPass ?? this.#startLoadPass());
 	}
 
-	async reloadTranslations(): Promise<void> {
-		if (this.#translationsLoadPromise) {
-			await this.#translationsLoadPromise;
-			return;
-		}
-		const loading = this.#reloadTranslations();
-		this.#translationsLoadPromise = loading;
-		try {
-			await loading;
-		} finally {
-			if (this.#translationsLoadPromise === loading) {
-				this.#translationsLoadPromise = undefined;
-			}
-		}
+	/**
+	 * Read every loader again and publish the result. A call made while a
+	 * pass runs does not join that pass, which may have read the files before
+	 * the change that prompted the call: it waits for one more pass, which
+	 * every call made in the meantime shares. A failed pass keeps the
+	 * previous catalogs and does not cancel the queued one.
+	 */
+	reloadTranslations(): Promise<void> {
+		if (this.#queuedLoadPass) return this.#queuedLoadPass;
+		const running = this.#loadPass;
+		if (running === undefined) return this.#startLoadPass();
+		const queued = running
+			.catch(() => {
+				// That pass's error goes to its own callers.
+			})
+			.then(() => {
+				this.#queuedLoadPass = undefined;
+				return this.#startLoadPass();
+			});
+		this.#queuedLoadPass = queued;
+		return queued;
+	}
+
+	#startLoadPass(): Promise<void> {
+		const pass = this.#reloadTranslations().finally(() => {
+			if (this.#loadPass === pass) this.#loadPass = undefined;
+		});
+		this.#loadPass = pass;
+		return pass;
 	}
 
 	async #reloadTranslations(): Promise<void> {

@@ -375,6 +375,117 @@ describe("rosetta > AdonisJS i18n compatibility", () => {
 		expect(manager.locale().t("hello")).toBe("stable");
 	});
 
+	/**
+	 * A loader whose catalog the test switches, and whose next read can be
+	 * held after the catalog was read, as a slow disk would.
+	 */
+	function heldLoader(initial: string) {
+		let current = initial;
+		let loads = 0;
+		let hold: Promise<void> | undefined;
+		let release = () => {};
+		let failNext = false;
+		return {
+			set(value: string) {
+				current = value;
+			},
+			holdNext() {
+				hold = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			},
+			release: () => release(),
+			failNext() {
+				failNext = true;
+			},
+			get loads() {
+				return loads;
+			},
+			loader: {
+				async load() {
+					loads++;
+					const read = current;
+					const fail = failNext;
+					failNext = false;
+					const held = hold;
+					hold = undefined;
+					if (held) await held;
+					if (fail) throw new Error("disk read failed");
+					return { en: { greeting: read } };
+				},
+			},
+		};
+	}
+
+	it("rereads a catalog saved while a reload was reading", async () => {
+		const disk = heldLoader("A");
+		const manager = new Rosetta({ loaders: [disk.loader] });
+		await manager.loadTranslations();
+
+		disk.set("B");
+		disk.holdNext();
+		const first = manager.reloadTranslations();
+		await Promise.resolve();
+		disk.set("C");
+		const second = manager.reloadTranslations();
+		disk.release();
+		await Promise.all([first, second]);
+
+		expect(manager.locale().t("greeting")).toBe("C");
+		expect(disk.loads).toBe(3);
+	});
+
+	it("runs one more pass for all the reloads asked during a pass", async () => {
+		const disk = heldLoader("A");
+		const manager = new Rosetta({ loaders: [disk.loader] });
+		await manager.loadTranslations();
+
+		disk.holdNext();
+		const first = manager.reloadTranslations();
+		const others = [
+			manager.reloadTranslations(),
+			manager.reloadTranslations(),
+			manager.reloadTranslations(),
+		];
+		disk.set("D");
+		disk.release();
+		await Promise.all([first, ...others]);
+
+		expect(manager.locale().t("greeting")).toBe("D");
+		expect(disk.loads).toBe(3);
+	});
+
+	it("still runs the queued reload when the running one fails", async () => {
+		const disk = heldLoader("A");
+		const manager = new Rosetta({ loaders: [disk.loader] });
+		await manager.loadTranslations();
+
+		disk.failNext();
+		disk.holdNext();
+		const first = manager.reloadTranslations();
+		disk.set("E");
+		const second = manager.reloadTranslations();
+		disk.release();
+
+		await expect(first).rejects.toThrow("disk read failed");
+		await second;
+		expect(manager.locale().t("greeting")).toBe("E");
+	});
+
+	it("lets loadTranslations join a running reload instead of racing it", async () => {
+		const disk = heldLoader("A");
+		const manager = new Rosetta({ loaders: [disk.loader] });
+
+		disk.holdNext();
+		const reload = manager.reloadTranslations();
+		const load = manager.loadTranslations();
+		disk.release();
+		await Promise.all([reload, load]);
+
+		expect(manager.locale().t("greeting")).toBe("A");
+		expect(disk.loads).toBe(1);
+	});
+
 	it("runs fresh loaders concurrently and merges results deterministically", async () => {
 		let active = 0;
 		let maxActive = 0;
