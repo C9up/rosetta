@@ -357,13 +357,94 @@ describe("rosetta > FileSystemLoader > YAML parser", () => {
 
 	it("parses block scalar `|` (literal newlines preserved)", async () => {
 		const yaml = `desc: |\n  line one\n  line two\n`;
-		expect(await loadYaml(yaml)).toEqual({ desc: "line one\nline two" });
+		expect(await loadYaml(yaml)).toEqual({ desc: "line one\nline two\n" });
 	});
 
 	it("parses block scalar `>` (folded — newlines become spaces, blank line = paragraph break)", async () => {
 		const yaml = `desc: >\n  para one\n  continued\n\n  para two\n`;
 		const result = await loadYaml(yaml);
-		expect(result).toEqual({ desc: "para one continued\n\npara two" });
+		expect(result).toEqual({ desc: "para one continued\npara two\n" });
+	});
+
+	// Expected values are what `yaml` 2.9.0 (the parser of @adonisjs/i18n)
+	// returns for the same text.
+	it.each([
+		[
+			"clip keeps one final newline",
+			"k: |\n  line1\n  line2\n",
+			"line1\nline2\n",
+		],
+		[
+			"folded clip keeps one final newline",
+			"k: >\n  line1\n  line2\n",
+			"line1 line2\n",
+		],
+		["keep keeps the trailing empty lines", "k: |+\n  a\n\n", "a\n\n"],
+		["keep counts a spaces-only line as empty", "k: >+\n  a\n  \n", "a\n\n"],
+		[
+			"one empty line folds to one line feed",
+			"k: >-\n  line1\n\n  line2\n",
+			"line1\nline2",
+		],
+		[
+			"paragraphs fold to one line feed",
+			"k: >-\n  para one\n  continues\n\n  para two\n",
+			"para one continues\npara two",
+		],
+		[
+			"two empty lines fold to two line feeds",
+			"k: >\n  a\n\n\n  b\n",
+			"a\n\nb\n",
+		],
+		[
+			"more-indented folded lines keep their breaks",
+			"k: >\n  a\n    code\n  b\n",
+			"a\n  code\nb\n",
+		],
+		[
+			"more-indented folded paragraph",
+			"k: >\n  a\n\n    b\n\n  c\n",
+			"a\n\n  b\n\nc\n",
+		],
+		["a spaces-only line reads as empty", "k: |\n  a\n  \n  b\n", "a\n\nb\n"],
+		[
+			"extra spaces on an empty line are content",
+			"k: |\n  a\n   \n  b\n",
+			"a\n \nb\n",
+		],
+		["a leading empty line", "k: |\n\n  a\n", "\na\n"],
+		[
+			"an indentation indicator",
+			"k: |2\n    indented\n  base\n",
+			"  indented\nbase\n",
+		],
+		["a header comment", "k: | # note\n  a\n", "a\n"],
+	])("loads a block scalar as YAML does: %s", async (_name, yaml, value) => {
+		expect(await loadYaml(yaml)).toEqual({ k: value });
+	});
+
+	it("keeps the trailing empty lines of a `|+` block before the next key", async () => {
+		expect(await loadYaml("k: |+\n  a\n\n\nnext: 1\n")).toEqual({
+			k: "a\n\n\n",
+			next: 1,
+		});
+	});
+
+	it("ends a nested block scalar at the next sibling key", async () => {
+		expect(await loadYaml("a:\n  k: |-\n    x\n  y: 1\n")).toEqual({
+			a: { k: "x", y: 1 },
+		});
+	});
+
+	it.each([
+		["k: |foo\n  a\n", /block scalar header/],
+		["k: |0\n  a\n", /block scalar header/],
+		["k: |\n    \n  a\n", /indentation indicator/],
+	])("refuses a block scalar YAML refuses: %j", async (yaml, message) => {
+		await expect(loadYaml(yaml)).rejects.toMatchObject({
+			code: "E_ROSETTA_INVALID_CATALOG",
+			message: expect.stringMatching(message),
+		});
 	});
 
 	it("parses a mix of nested + scalars + comment in one document", async () => {

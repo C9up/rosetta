@@ -216,9 +216,11 @@ Nothing is watched in any other environment.
 
 The dependency-free YAML reader supports the catalog forms used by the package:
 nested mappings, quoted and unquoted scalar values, comments, and literal or
-folded block scalars. Unsupported constructs such as sequences, flow mappings,
-anchors, aliases, tags and merge keys raise an error instead of being silently
-partially loaded. JSON catalogs have no such YAML-specific restrictions.
+folded block scalars. Block scalars load as YAML 1.2 defines them: chomping
+(`|` keeps one final newline, `|-` none, `|+` all), folding, indentation
+indicators (`|2`) and header comments. Unsupported constructs such as
+sequences, flow mappings, anchors, aliases, tags and merge keys raise an error
+instead of being silently partially loaded. JSON catalogs have no such YAML-specific restrictions.
 
 ## Upgrading To 0.2.0
 

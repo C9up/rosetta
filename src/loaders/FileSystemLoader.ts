@@ -414,7 +414,9 @@ function isPathInside(root: string, candidate: string): boolean {
  * - Nested keys via indentation
  * - Quoted and unquoted scalar values
  * - Colons in values (URLs like `https://example.com`)
- * - Multiline block scalars: `|` (literal) and `>` (folded)
+ * - Multiline block scalars: `|` (literal) and `>` (folded), with the
+ *   chomping (`-`, `+`) and indentation (`1`-`9`) indicators, read as YAML
+ *   1.2 reads them (the `yaml` package upstream loads catalogs with)
  * - Comments (`#`)
  *
  * Unsupported YAML constructs fail closed instead of being partially loaded.
@@ -492,13 +494,9 @@ function parseYaml(input: string): MessageTree {
 		}
 
 		// Block scalar: `|` (literal) or `>` (folded).
-		if (["|", ">", "|-", ">-", "|+", ">+"].includes(valueRaw)) {
-			const block = parseBlockScalar(
-				lines,
-				i,
-				indent,
-				valueRaw.startsWith(">"),
-			);
+		const header = parseBlockHeader(valueRaw, i);
+		if (header !== undefined) {
+			const block = parseBlockScalar(lines, i, indent, header);
 			parent[key] = block.value;
 			i = block.nextIndex;
 			previousIndent = indent;
@@ -557,57 +555,176 @@ function findYamlMappingDelimiter(line: string): number {
 	return -1;
 }
 
+interface BlockHeader {
+	fold: boolean;
+	chomp: "strip" | "clip" | "keep";
+	/** The explicit indentation indicator, relative to the key's indentation. */
+	indentation?: number;
+}
+
 /**
- * Consume a `|` (literal) or `>` (folded) block scalar starting at `startIndex`.
- * Returns the joined value and the index of the first line past the block.
+ * Read a block scalar header (`|`, `>-`, `|2+`, `> # note`...); `undefined`
+ * when the value is not one. A value that starts like a header but is not a
+ * valid one (`|foo`, `|0`, `|#c`) is refused, as YAML refuses it, rather than
+ * read as a plain string.
+ */
+function parseBlockHeader(
+	valueRaw: string,
+	line: number,
+): BlockHeader | undefined {
+	if (!valueRaw.startsWith("|") && !valueRaw.startsWith(">")) return undefined;
+	const match = /^([|>])(?:([1-9])([-+])?|([-+])([1-9])?)?(?:\s+#.*)?$/.exec(
+		valueRaw,
+	);
+	if (match === null) {
+		throw new E_ROSETTA_INVALID_CATALOG([
+			`Invalid YAML block scalar header on line ${line}: ${valueRaw}`,
+		]);
+	}
+	const chomp = match[3] ?? match[4];
+	const indentation = match[2] ?? match[5];
+	return {
+		fold: match[1] === ">",
+		chomp: chomp === "-" ? "strip" : chomp === "+" ? "keep" : "clip",
+		...(indentation !== undefined && { indentation: Number(indentation) }),
+	};
+}
+
+function leadingSpaces(line: string): number {
+	const index = line.search(/[^ ]/);
+	return index < 0 ? line.length : index;
+}
+
+/**
+ * Consume a block scalar whose header is on line `startIndex` (1-based, so
+ * the index of its first content line). Returns its value, as YAML 1.2 reads
+ * it, and the index of the first line past the block.
+ *
+ * - The content indentation is the indicator's, else the first non-empty
+ *   line's; a leading empty line with more spaces than that is refused, as
+ *   YAML refuses it.
+ * - A line of spaces only is empty when it has no more spaces than the
+ *   content indentation, else content (its extra spaces). As in the `yaml`
+ *   package, a strip or clip block does not end on such lines that have no
+ *   more spaces than its first line (they only differ with an indentation
+ *   indicator), and a last line with no line break after it is not an
+ *   empty line.
+ * - Chomping: strip keeps no final line break, clip one, keep all of them
+ *   with the trailing empty lines.
  */
 function parseBlockScalar(
 	lines: string[],
 	startIndex: number,
 	indent: number,
-	fold: boolean,
+	header: BlockHeader,
 ): { value: string; nextIndex: number } {
-	const blockLines: string[] = [];
-	let blockIndent: number | undefined;
-	let i = startIndex;
-	while (i < lines.length) {
-		const bl = lines[i];
-		if (bl === undefined) break;
-		// A line with less indent (or empty after content) ends the block.
-		const lineIndent = bl.search(/\S/);
-		if (bl.trim() && lineIndent <= indent) break;
-		if (bl.trim() && blockIndent === undefined) blockIndent = lineIndent;
-		blockLines.push(bl.slice(blockIndent ?? indent + 2) || "");
-		i++;
-	}
-	// Trim trailing empty lines.
-	while (blockLines.length > 0 && blockLines.at(-1) === "") {
-		blockLines.pop();
-	}
-	return {
-		value: fold ? foldParagraphs(blockLines) : blockLines.join("\n"),
-		nextIndex: i,
-	};
-}
-
-/**
- * Fold a `>` block scalar: consecutive non-blank lines join with a space, blank
- * lines become hard newlines (paragraph breaks per the YAML spec).
- */
-function foldParagraphs(blockLines: string[]): string {
-	const paragraphs: string[] = [];
-	let current: string[] = [];
-	for (const bl of blockLines) {
-		if (bl === "") {
-			if (current.length > 0) paragraphs.push(current.join(" "));
-			current = [];
-			paragraphs.push("");
-		} else {
-			current.push(bl);
+	let contentIndent =
+		header.indentation === undefined ? undefined : indent + header.indentation;
+	if (contentIndent === undefined) {
+		let maxLeading = 0;
+		for (let j = startIndex; j < lines.length; j++) {
+			const line = lines[j] ?? "";
+			const spaces = leadingSpaces(line);
+			if (spaces === line.length) {
+				maxLeading = Math.max(maxLeading, spaces);
+				continue;
+			}
+			if (spaces > indent) {
+				if (maxLeading > spaces) {
+					throw new E_ROSETTA_INVALID_CATALOG([
+						`A YAML block scalar has a leading empty line indented more than its content on line ${j + 1}; use an indentation indicator`,
+					]);
+				}
+				contentIndent = spaces;
+			}
+			break;
 		}
 	}
-	if (current.length > 0) paragraphs.push(current.join(" "));
-	return paragraphs.join("\n");
+
+	/** Content lines (indentation removed), each after the empty lines before it. */
+	const content: Array<{ text: string; emptyBefore: number; spaces?: number }> =
+		[];
+	let firstIndent: number | undefined;
+	let empty = 0;
+	let i = startIndex;
+	for (; i < lines.length; i++) {
+		const line = lines[i] ?? "";
+		const spaces = leadingSpaces(line);
+		if (spaces === line.length) {
+			if (contentIndent !== undefined && spaces > contentIndent) {
+				content.push({
+					text: line.slice(contentIndent),
+					emptyBefore: empty,
+					spaces,
+				});
+				empty = 0;
+			} else {
+				empty++;
+			}
+			continue;
+		}
+		if (contentIndent === undefined || spaces < contentIndent) break;
+		firstIndent ??= spaces;
+		content.push({ text: line.slice(contentIndent), emptyBefore: empty });
+		empty = 0;
+	}
+	if (firstIndent === undefined) {
+		// No text at all, only empty lines: the `yaml` package keeps one line
+		// feed per line break of the block, and at least one (`|+` alone, with
+		// nothing after it, is empty).
+		const region = i - startIndex;
+		const breaks = i === lines.length ? region - 1 : region;
+		const value =
+			header.chomp === "keep" &&
+			region > 0 &&
+			(breaks > 0 || lines.at(-1) !== "")
+				? "\n".repeat(Math.max(1, breaks))
+				: "";
+		return { value, nextIndex: i };
+	}
+	// The last line of the file has no line break after it: when it holds
+	// spaces only it adds no empty line (with a final line break, it is the ""
+	// that `split` leaves).
+	if (i === lines.length && empty > 0) {
+		const last = lines.at(-1) ?? "";
+		if (contentIndent === undefined || last.length <= contentIndent) empty--;
+	}
+	if (header.chomp !== "keep") {
+		for (
+			let last = content.at(-1);
+			last?.spaces !== undefined && last.spaces <= firstIndent;
+			last = content.at(-1)
+		) {
+			content.pop();
+		}
+	}
+
+	let value = "";
+	let previous: string | undefined;
+	for (const { text, emptyBefore } of content) {
+		if (previous === undefined) {
+			value += "\n".repeat(emptyBefore);
+		} else if (header.fold && !isSpaced(previous) && !isSpaced(text)) {
+			// Folding: a single break between two text lines is a space, and
+			// n empty lines between them are n line feeds.
+			value += emptyBefore === 0 ? " " : "\n".repeat(emptyBefore);
+		} else {
+			value += "\n".repeat(emptyBefore + 1);
+		}
+		value += text;
+		previous = text;
+	}
+	if (header.chomp === "keep") {
+		value += "\n".repeat((content.length > 0 ? 1 : 0) + empty);
+	} else if (header.chomp === "clip" && content.length > 0) {
+		value += "\n";
+	}
+	return { value, nextIndex: i };
+}
+
+/** A more-indented line of a folded scalar: it and the breaks around it are kept. */
+function isSpaced(text: string): boolean {
+	return text.startsWith(" ") || text.startsWith("\t");
 }
 
 function parseScalar(value: string): string | number | boolean | null {
