@@ -782,6 +782,25 @@ interface ParsedNumberSkeleton {
 	maximumIntegerDigits?: number;
 }
 
+/**
+ * Read an ICU number style or skeleton into Intl options, as @adonisjs/i18n's
+ * formatter (intl-messageformat, with @formatjs/icu-skeleton-parser) reads it:
+ * `percent` multiplies by 100, `scale/N` multiplies, `currency` alone throws,
+ * `precision-currency-cash` is ignored.
+ *
+ * NAMED DEVIATION: where formatjs ignores or misreads a token, rosetta follows
+ * the ICU skeleton spec, so the message prints what its author wrote (each is
+ * pinned in icu-skeletons.test.ts with the upstream output):
+ * - `unit-width-iso-code` shows "EUR" and `unit-width-short` "€" (formatjs
+ *   swaps them);
+ * - `.0+`, `.00*`, `@@*` and `precision-unlimited` keep every fraction digit,
+ *   `,?` / `group-min2` and `decimal-always` apply (formatjs ignores them);
+ * - `E00` and `EE+!00` pad the exponent (formatjs pads the integer part);
+ * - `integer-width/000` and `/##0` truncate (formatjs throws);
+ * - `permille` shows per mille (formatjs ignores it);
+ * - an unknown token or style throws (formatjs ignores it, and a price
+ *   silently loses its currency).
+ */
 function parseNumberSkeleton(style: string): ParsedNumberSkeleton {
 	const parsed: ParsedNumberSkeleton = {
 		options: {},
@@ -800,8 +819,11 @@ function parseNumberSkeleton(style: string): ParsedNumberSkeleton {
 			parsed.options.style = "currency";
 			parsed.options.currency = style.slice("currency/".length);
 		} else if (style === "currency") {
-			parsed.options.style = "currency";
-			parsed.options.currency = "USD";
+			// As upstream (Intl throws "Currency code is required"): a price
+			// must not be labelled with a currency nobody chose.
+			throw new E_ROSETTA_INVALID_ICU_MESSAGE([
+				"ICU number style 'currency' needs a currency code: use '::currency/EUR'",
+			]);
 		} else if (style) {
 			throw new E_ROSETTA_INVALID_ICU_MESSAGE([
 				`Unsupported ICU number style '${style}'`,
@@ -851,13 +873,18 @@ function parseNumberSkeleton(style: string): ParsedNumberSkeleton {
 		} else if (token === "notation-simple") {
 			options.notation = "standard";
 		} else if (token === "percent" || token === "%") {
+			// As upstream (formatjs): Intl's percent style, which multiplies by
+			// 100, so 0.26 is "26%". The ICU spec does not multiply here.
 			options.style = "percent";
-			parsed.scale *= 0.01;
 		} else if (token === "%x100") {
+			// As upstream: `percent` then `scale/100`, so 0.26 is "2600%".
 			options.style = "percent";
+			parsed.scale *= 100;
 		} else if (token === "permille") {
+			// NAMED DEVIATION: formatjs ignores `permille` and prints the bare
+			// number. Read the way `percent` is, a fraction: 0.26 is "260‰".
 			options.style = "percent";
-			parsed.scale *= 0.01;
+			parsed.scale *= 10;
 			parsed.replacePercentWithPermille = true;
 		} else if (token === "base-unit") {
 			delete options.style;
@@ -923,10 +950,9 @@ function parseNumberSkeleton(style: string): ParsedNumberSkeleton {
 			// Intl applies standard currency precision from CLDR by default.
 		} else if (token === "precision-currency-standard/w") {
 			options.trailingZeroDisplay = "stripIfInteger";
-		} else if (token.startsWith("precision-currency-cash")) {
-			throw new E_ROSETTA_INVALID_ICU_MESSAGE([
-				"ICU cash currency precision is not representable by Intl",
-			]);
+		} else if (token === "precision-currency-cash") {
+			// As upstream (formatjs ignores the token): Intl has no cash
+			// rounding, so the standard currency precision applies.
 		} else if (token.startsWith("precision-increment/")) {
 			applyIncrementPrecision(
 				options,
@@ -1242,12 +1268,37 @@ function transformExponentParts(
 	});
 }
 
-const DATE_TIME_STYLES = ["full", "long", "medium", "short"] as const;
+/**
+ * The classic `{d, date, medium}` / `{d, time, full}` styles, as upstream
+ * (intl-messageformat's default `formats`) defines them. They are not Intl's
+ * dateStyle/timeStyle: de-CH `medium` is "7. März 2026", not "07.03.2026".
+ */
+const DATE_STYLES = {
+	short: { month: "numeric", day: "numeric", year: "2-digit" },
+	medium: { month: "short", day: "numeric", year: "numeric" },
+	long: { month: "long", day: "numeric", year: "numeric" },
+	full: { weekday: "long", month: "long", day: "numeric", year: "numeric" },
+} as const satisfies Record<string, Intl.DateTimeFormatOptions>;
 
-function isDateTimeStyle(
-	style: string,
-): style is (typeof DATE_TIME_STYLES)[number] {
-	return DATE_TIME_STYLES.some((known) => known === style);
+const TIME_STYLES = {
+	short: { hour: "numeric", minute: "numeric" },
+	medium: { hour: "numeric", minute: "numeric", second: "numeric" },
+	long: {
+		hour: "numeric",
+		minute: "numeric",
+		second: "numeric",
+		timeZoneName: "short",
+	},
+	full: {
+		hour: "numeric",
+		minute: "numeric",
+		second: "numeric",
+		timeZoneName: "short",
+	},
+} as const satisfies Record<string, Intl.DateTimeFormatOptions>;
+
+function isDateTimeStyle(style: string): style is keyof typeof DATE_STYLES {
+	return Object.hasOwn(DATE_STYLES, style);
 }
 
 /**
@@ -1268,9 +1319,9 @@ function parseDateStyle(
 	style: string,
 	type: "date" | "time",
 ): Intl.DateTimeFormatOptions {
-	if (!style) return type === "time" ? { timeStyle: "medium" } : {};
+	if (!style) return type === "time" ? { ...TIME_STYLES.medium } : {};
 	if (isDateTimeStyle(style)) {
-		return type === "time" ? { timeStyle: style } : { dateStyle: style };
+		return { ...(type === "time" ? TIME_STYLES : DATE_STYLES)[style] };
 	}
 	if (!style.startsWith("::")) {
 		throw new E_ROSETTA_INVALID_ICU_MESSAGE([

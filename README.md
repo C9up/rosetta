@@ -85,6 +85,34 @@ Supported ICU constructs include interpolation, `select`, `plural`,
 and ICU apostrophe escaping. Plural rules and localized number/date output use
 the runtime CLDR data through `Intl`.
 
+Number and date styles render as the usual JavaScript ICU formatter renders
+them:
+
+- `percent`, `::percent` and `::%` take a fraction (0.26 prints "26%"), and
+  `scale/N` multiplies on top of that (`::%x100` and `::percent scale/100` print
+  0.26 as "2,600%");
+- `{d, date, medium}` and the other classic date and time styles use fixed
+  field sets, not `Intl`'s `dateStyle`/`timeStyle`: de-CH `medium` is
+  "7. März 2026", and the long and full time styles show a short zone name
+  ("GMT+1");
+- `{v, number, currency}` with no currency code throws, and
+  `precision-currency-cash` is ignored (`Intl` has no cash rounding).
+
+Where that formatter ignores or misreads a skeleton token, rosetta follows the
+ICU skeleton specification instead, so a message prints what it asks for:
+
+| Token | rosetta | the usual formatter |
+|---|---|---|
+| `unit-width-iso-code` | `EUR 1,234.57` | `€1,234.57` |
+| `unit-width-short` | `€1,234.57` | `EUR 1,234.57` |
+| `.0+`, `.00*`, `@@*`, `precision-unlimited` | every fraction digit | three digits |
+| `,?`, `group-min2` | `1234.568` | `1,234.568` |
+| `decimal-always` | `0.` | `0` |
+| `E00`, `EE+!00` | `1.235E03` | `01.235E3` |
+| `integer-width/000`, `integer-width/##0` | truncates to `234.568` | throws |
+| `permille` | 0.26 prints `260‰` | the bare number |
+| an unknown token | throws | ignored |
+
 ## Formatting
 
 Every `Intl`-backed helper is available both on a locale-scoped `i18n` instance

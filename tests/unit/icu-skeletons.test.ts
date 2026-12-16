@@ -34,12 +34,7 @@ describe("rosetta > number skeletons", () => {
 		);
 	});
 
-	it("adds a percent sign without scaling, unlike the classic style", () => {
-		// The distinction is the specification's, and it catches people out:
-		// the classic `percent` style multiplies by 100, the `::percent`
-		// skeleton only marks the unit. A value already expressed in percent
-		// would be multiplied twice by the other one.
-		expect(en("{v, number, ::percent}", { v: 26 })).toBe("26%");
+	it("multiplies a percent by 100, as the classic style does", () => {
 		expect(en("{v, number, percent}", { v: 0.26 })).toBe(
 			intl(0.26, { style: "percent" }),
 		);
@@ -165,9 +160,15 @@ describe("rosetta > date skeletons", () => {
 	});
 
 	it("still understands the pre-skeleton names", () => {
-		for (const style of ["short", "medium", "long", "full"] as const) {
+		const styles = {
+			short: { month: "numeric", day: "numeric", year: "2-digit" },
+			medium: { month: "short", day: "numeric", year: "numeric" },
+			long: { month: "long", day: "numeric", year: "numeric" },
+			full: { weekday: "long", month: "long", day: "numeric", year: "numeric" },
+		} as const;
+		for (const [style, options] of Object.entries(styles)) {
 			expect(en(`{d, date, ${style}}`, { d: when })).toBe(
-				new Intl.DateTimeFormat("en-US", { dateStyle: style }).format(when),
+				new Intl.DateTimeFormat("en-US", options).format(when),
 			);
 		}
 	});
@@ -323,6 +324,115 @@ describe("rosetta > the rest of the skeleton vocabulary", () => {
 		// become one.
 		expect(en("{v, number, ::group-off}", { v: 9007199254740993n })).toBe(
 			"9007199254740993",
+		);
+	});
+});
+
+/**
+ * Outputs read off @adonisjs/i18n's formatter, intl-messageformat 11.2.15 (with
+ * @formatjs/icu-skeleton-parser), on 2026-12-16, TZ Europe/Zurich.
+ */
+describe("rosetta > ICU parity with @adonisjs/i18n", () => {
+	const at = (locale: string, message: string, data: Record<string, unknown>) =>
+		icu.format(message, locale, data);
+	// Local noon: 7 March whatever the time zone of the test machine.
+	const day = new Date(2026, 2, 7, 12, 0, 0);
+
+	it.each([
+		["{v, number, ::percent}", "26%"],
+		["{v, number, ::%}", "26%"],
+		["{v, number, ::%x100}", "2,600%"],
+		["{v, number, ::percent scale/100}", "2,600%"],
+	])("scales %s as upstream does", (message, expected) => {
+		expect(en(message, { v: 0.26 })).toBe(expected);
+	});
+
+	it("ignores precision-currency-cash, as upstream does", () => {
+		expect(
+			at("fr-FR", "{v, number, ::currency/CHF precision-currency-cash}", {
+				v: 1234.5678,
+			}),
+		).toBe("1\u202f234,57\u00a0CHF");
+	});
+
+	it("refuses the currency style without a currency code, as upstream does", () => {
+		expect(() => en("{v, number, currency}", { v: 1 })).toThrow(
+			expect.objectContaining({
+				code: "E_ROSETTA_INVALID_ICU_MESSAGE",
+				message: expect.stringMatching(/needs a currency code/),
+			}),
+		);
+	});
+
+	it.each([
+		["de-CH", "{d, date, medium}", "7. März 2026"],
+		["fr-FR", "{d, date, short}", "07/03/26"],
+		["en-US", "{d, date, long}", "March 7, 2026"],
+		["en-US", "{d, date, full}", "Saturday, March 7, 2026"],
+	])(
+		"renders %s %s with upstream's style table",
+		(locale, message, expected) => {
+			expect(at(locale, message, { d: day })).toBe(expected);
+		},
+	);
+
+	it("renders the time styles with upstream's table, a short zone name", () => {
+		const time = (options: Intl.DateTimeFormatOptions) =>
+			new Intl.DateTimeFormat("en-US", options).format(day);
+		const hms = {
+			hour: "numeric",
+			minute: "numeric",
+			second: "numeric",
+		} as const;
+		expect(en("{d, time}", { d: day })).toBe(time(hms));
+		expect(en("{d, time, short}", { d: day })).toBe(
+			time({ hour: "numeric", minute: "numeric" }),
+		);
+		// Upstream: "4:04:05 PM GMT+1", where Intl's timeStyle full spells
+		// out "Central European Standard Time".
+		expect(en("{d, time, full}", { d: day })).toBe(
+			time({ ...hms, timeZoneName: "short" }),
+		);
+		expect(en("{d, time, long}", { d: day })).toBe(
+			time({ ...hms, timeZoneName: "short" }),
+		);
+	});
+
+	// NAMED DEVIATIONS: formatjs ignores or misreads these tokens; rosetta
+	// follows the ICU skeleton spec (see parseNumberSkeleton).
+	it.each([
+		[
+			"::currency/EUR unit-width-iso-code",
+			1234.5678,
+			"EUR\u00a01,234.57",
+			"€1,234.57",
+		],
+		[
+			"::currency/EUR unit-width-short",
+			1234.5678,
+			"€1,234.57",
+			"EUR\u00a01,234.57",
+		],
+		["::.0+", 1234.5678, "1,234.5678", "1,234.568"],
+		["::@@*", 1234.5678, "1,234.5678", "1,234.568"],
+		["::precision-unlimited", 1234.5678, "1,234.5678", "1,234.568"],
+		["::,?", 1234.5678, "1234.568", "1,234.568"],
+		["::E00", 1234.5678, "1.235E03", "01.235E3"],
+		["::EE+!00", 1234.5678, "1.235E+03", "+01.235E3"],
+		["::integer-width/000", 1234.5678, "234.568", "an error"],
+		["::permille", 0.26, "260‰", "0.26"],
+		["::decimal-always", 0, "0.", "0"],
+	])(
+		"follows the ICU spec for %s (%s gives %j, upstream %j)",
+		(skeleton, v, expected, _upstream) => {
+			expect(en(`{v, number, ${skeleton}}`, { v })).toBe(expected);
+		},
+	);
+
+	it("refuses an unknown skeleton token, where upstream ignores it", () => {
+		// Upstream prints "1" for `::wat`: a typo silently drops the styling.
+		expect(() => en("{v, number, ::wat}", { v: 1 })).toThrow(
+			/Unsupported ICU number skeleton token/,
 		);
 	});
 });

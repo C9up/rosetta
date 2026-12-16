@@ -431,7 +431,11 @@ describe("rosetta > AdonisJS i18n compatibility", () => {
 		expect(en.t("length", { value: 5 })).toMatch(/5\s*m/);
 		const date = new Date("2026-01-10T12:00:00Z");
 		expect(en.t("date", { value: date })).toBe(
-			new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(date),
+			new Intl.DateTimeFormat("en", {
+				month: "short",
+				day: "numeric",
+				year: "numeric",
+			}).format(date),
 		);
 		expect(en.t("exact", { value: 1.5 })).toBe("exact");
 		expect(manager.locale("pt-PT").t("items", { count: 0 })).toBe("other");
@@ -512,17 +516,18 @@ describe("rosetta > AdonisJS i18n compatibility", () => {
 		expect(format("scientific/*ee/sign-always", 1_234)).toBe("1.234E+03");
 	});
 
-	it("uses ICU percent and permille input semantics", () => {
+	it("reads percent and permille as fractions, as upstream reads percent", () => {
 		const formatter = new IcuFormatter();
-		expect(formatter.format("{n, number, ::percent}", "en", { n: 25 })).toBe(
+		expect(formatter.format("{n, number, ::percent}", "en", { n: 0.25 })).toBe(
 			"25%",
 		);
+		// Upstream scales `%x100` twice: percent, then scale/100.
 		expect(formatter.format("{n, number, ::%x100}", "en", { n: 0.25 })).toBe(
-			"25%",
+			"2,500%",
 		);
-		expect(formatter.format("{n, number, ::permille}", "en", { n: 25 })).toBe(
-			"25‰",
-		);
+		expect(
+			formatter.format("{n, number, ::permille}", "en", { n: 0.025 }),
+		).toBe("25‰");
 	});
 
 	it("fails closed on unsupported number skeleton tokens", () => {
@@ -531,18 +536,6 @@ describe("rosetta > AdonisJS i18n compatibility", () => {
 				n: 1,
 			}),
 		).toThrow(/Unsupported ICU number skeleton token/);
-		expect(() =>
-			new IcuFormatter().format(
-				"{n, number, ::currency/CHF precision-currency-cash}",
-				"en",
-				{ n: 1 },
-			),
-		).toThrow(
-			expect.objectContaining({
-				code: "E_ROSETTA_INVALID_ICU_MESSAGE",
-				message: expect.stringMatching(/cash currency precision/),
-			}),
-		);
 	});
 
 	it("supports per-measure-unit regardless of token order", () => {
