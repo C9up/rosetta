@@ -14,9 +14,8 @@ describe("Formatter (AdonisJS parity)", () => {
 		expect(formatter.formatCurrency(1234.56, { currency: "USD" })).toBe(
 			"$1,234.56",
 		);
-		expect(formatter.formatDate(new Date("2023-12-25T12:00:00Z"))).toBe(
-			"12/25/2023",
-		);
+		// Local noon, so the day is 25 December in every time zone.
+		expect(formatter.formatDate(new Date(2023, 11, 25, 12))).toBe("12/25/2023");
 		expect(formatter.formatPlural(1)).toBe("one");
 		expect(formatter.formatPlural(5)).toBe("other");
 		expect(formatter.formatList(["John", "Jane", "Bob"])).toBe(

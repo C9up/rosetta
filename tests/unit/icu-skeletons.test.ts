@@ -129,7 +129,10 @@ describe("rosetta > the classic number styles", () => {
 });
 
 describe("rosetta > date skeletons", () => {
-	const when = new Date(Date.UTC(2026, 2, 14, 15, 9, 26));
+	// Built from local fields: the formatter writes the machine's local day,
+	// so a UTC instant would fall on 15 March east of UTC+8 and the "15"
+	// check below would read the day as the hour.
+	const when = new Date(2026, 2, 14, 15, 9, 26);
 
 	it("reads a symbol skeleton", () => {
 		const out = en("{d, date, ::yyyyMMdd}", { d: when });

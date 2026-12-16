@@ -76,7 +76,10 @@ describe("rosetta > argument shapes are checked, not assumed", () => {
 			expect.objectContaining({ code: "E_ROSETTA_INVALID_DATE" }),
 		);
 		expect(
-			rosetta.t("at", { d: { toMillis: () => Date.UTC(2024, 0, 15, 12) } }),
+			// Local noon, so the day is 15 January in every time zone.
+			rosetta.t("at", {
+				d: { toMillis: () => new Date(2024, 0, 15, 12).getTime() },
+			}),
 		).toBe("1/15/24");
 	});
 
